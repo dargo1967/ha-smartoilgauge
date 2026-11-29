@@ -9,6 +9,11 @@ _LOGGER = logging.getLogger(__name__)
 LOGIN_URL = "https://app.smartoilgauge.com/login.php"
 BASE_URL = "https://app.smartoilgauge.com/ajax/main_ajax.php"
 
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+
 
 class SmartOilGaugeClient:
     """Client for the Smart Oil Gauge / Connected Consumer Fuel API."""
@@ -24,18 +29,32 @@ class SmartOilGaugeClient:
         try:
             async with async_timeout.timeout(15):
                 # Fetch login page to get CSRF nonce and initial session cookie
-                get_resp = await self._session.get(LOGIN_URL)
+                get_resp = await self._session.get(
+                    LOGIN_URL,
+                    headers={"User-Agent": USER_AGENT},
+                )
                 html = await get_resp.text()
 
-                nonce_match = re.search(
-                    r"ccf_nonce[^>]+value=['\"]([^'\"]+)['\"]"
-                    r"|value=['\"]([^'\"]+)['\"][^>]+ccf_nonce",
-                    html,
-                )
-                if not nonce_match:
-                    _LOGGER.error("Smart Oil Gauge: could not find login nonce")
+                nonce = None
+                nonce_name = "ccf_nonce"
+                inputs = re.findall(r"<input[^>]*>", html, re.I)
+                for tag in inputs:
+                    if "nonce" in tag.lower():
+                        name_m = re.search(r"name=['\"]([^'\"]+)['\"]", tag)
+                        val_m = re.search(r"value=['\"]([^'\"]*)['\"]", tag)
+                        if name_m and val_m:
+                            nonce_name = name_m.group(1)
+                            nonce = val_m.group(1)
+                            break
+                if not nonce:
+                    _LOGGER.error(
+                        "Smart Oil Gauge: could not find login nonce "
+                        "(status %s, url %s, inputs: %s)",
+                        get_resp.status,
+                        get_resp.url,
+                        inputs[:10],
+                    )
                     return False
-                nonce = nonce_match.group(1) or nonce_match.group(2)
 
                 phpsessid = get_resp.cookies.get("PHPSESSID")
                 if phpsessid:
@@ -46,12 +65,13 @@ class SmartOilGaugeClient:
                     data={
                         "username": self._username,
                         "user_pass": self._password,
-                        "ccf_nonce": nonce,
+                        nonce_name: nonce,
                     },
                     headers={
                         "Content-Type": "application/x-www-form-urlencoded",
                         "Referer": LOGIN_URL,
                         "Origin": "https://app.smartoilgauge.com",
+                        "User-Agent": USER_AGENT,
                     },
                     cookies={"PHPSESSID": self._phpsessid} if self._phpsessid else {},
                     allow_redirects=True,
@@ -85,6 +105,7 @@ class SmartOilGaugeClient:
                         "Referer": "https://app.smartoilgauge.com/app.php",
                         "Origin": "https://app.smartoilgauge.com",
                         "X-Requested-With": "XMLHttpRequest",
+                        "User-Agent": USER_AGENT,
                     },
                     cookies={"PHPSESSID": self._phpsessid.strip('"')} if self._phpsessid else {},
                 )
